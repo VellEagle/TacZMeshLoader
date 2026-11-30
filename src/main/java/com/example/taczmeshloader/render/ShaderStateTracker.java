@@ -95,6 +95,8 @@ public final class ShaderStateTracker {
      */
     @SubscribeEvent
     public static void onRenderFrame(RenderFrameEvent.Pre event) {
+        // 【計測用】描画の統計（設定の debugStats が true のときだけ動く）
+        com.example.taczmeshloader.render.RenderStats.onFrame();
         if (!IRIS_LOADED) return;
         if (registeredModels.isEmpty()) return;
 

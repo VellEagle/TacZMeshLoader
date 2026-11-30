@@ -143,24 +143,66 @@ public class PolyMeshModel {
 
     public void renderCutoutOnly(PoseStack ps, MultiBufferSource buf,
                                  ResourceLocation tex, int light, int overlay, boolean useVBO) {
+        // 設定でメッシュの影を切っている場合、シェーダーの影の描画では何もしない
+        if (com.example.taczmeshloader.config.TmlClientConfig.skipMeshInThisShadowPass()) return;
+        if (useVBO && (FORCE_CONSUMER_PATH || shaderPackForbidsVbo())) useVBO = false;
         if (useVBO && allVboReady(light)) {
             renderVBO(ps, tex, light, false);
         } else {
             if (useVBO) ensureAllUploaded(light);
             VertexConsumer vc = buf.getBuffer(RenderType.entityCutoutNoCull(tex));
-            renderBonesConsumer(root, ps, vc, light, overlay, 1f,1f,1f,1f, false);
+            // 【AR 対応】不透明部分の通常描画のときだけ、AR 経由の描画を許可する（設定が MESH のときだけ）
+            arAllowedThisPass = com.example.taczmeshloader.config.TmlClientConfig.currentArMode() == com.example.taczmeshloader.config.TmlClientConfig.ArMode.MESH;
+            try {
+                renderBonesConsumer(root, ps, vc, light, overlay, 1f,1f,1f,1f, false);
+            } finally {
+                arAllowedThisPass = false;
+            }
         }
     }
 
     public void renderTranslucentOnly(PoseStack ps, MultiBufferSource buf,
                                       ResourceLocation tex, int light, int overlay, boolean useVBO) {
         if (!hasTranslucent) return;
+        if (com.example.taczmeshloader.config.TmlClientConfig.skipMeshInThisShadowPass()) return;
+        if (useVBO && (FORCE_CONSUMER_PATH || shaderPackForbidsVbo())) useVBO = false;
         if (useVBO && allVboReady(light)) {
             renderVBO(ps, tex, light, true);
         } else {
             if (useVBO) ensureAllUploaded(light);
             VertexConsumer vc = buf.getBuffer(TRANSLUCENT_CULL.apply(tex));
             renderBonesConsumer(root, ps, vc, light, overlay, 1f,1f,1f,1f, true);
+        }
+    }
+
+    /**
+     * 【テスト版】true にすると、シェーダーの有無に関係なく VBO を一切使わず、
+     * 常に通常描画（高速版の VertexConsumer）で描く。
+     * 通常描画だけで十分軽いかを測るためのスイッチ。false に戻すと元の動作
+     * （シェーダー無し = VBO、シェーダー有り = 通常描画）に戻る。
+     */
+    private static final boolean FORCE_CONSUMER_PATH = true;
+
+    /**
+     * 【シェーダー白飛び修正】シェーダーパック使用中は VBO 直接描画を使わない。
+     *
+     * <p>VBO 直接描画は、バニラ形式（NEW_ENTITY）の頂点だけを GPU に送る。
+     * しかし Iris/Oculus のシェーダーパックは、通常の描画経路では Iris が自動で
+     * 付け足す追加データ（接線 at_tangent・mc_midTexCoord・mc_Entity など）を前提にしている。
+     * VBO にはそれが無いため、Complementary / Photon のように接線を使うパックでは
+     * 光の計算が壊れ、一人称の銃が日光の方向を向いたときに真っ白に飛んでいた
+     * （接線を使わない BSL では症状が出ない）。
+     * さらに VBO 側の法線は通常経路と向きが逆になっていた。</p>
+     *
+     * <p>シェーダーパック使用中は、TacZ のキューブ部分と全く同じ通常の描画経路
+     * （VertexConsumer）で描くことで、Iris が必要なデータを自動で付け足し、
+     * キューブ銃と同じ見た目になる。シェーダー未使用時は従来通り VBO で高速に描く。</p>
+     */
+    private static boolean shaderPackForbidsVbo() {
+        try {
+            return com.tacz.guns.compat.iris.IrisCompat.isUsingRenderPack();
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -270,6 +312,14 @@ public class PolyMeshModel {
     // VertexConsumer フォールバックパス
     // =========================================================================
 
+    /**
+     * 【AR 対応】true の間だけ、renderBonesConsumer が AR 経由の描画を試す。
+     * 不透明部分の通常描画（renderCutoutOnly）の間だけ true にする。
+     * ステンシル用・弾倉アニメーション用・半透明部分の描画では AR を使わない
+     * （描画が後回しになると、ステンシルの状態や半透明の重なり順が崩れるため）。描画スレッド専用。
+     */
+    private boolean arAllowedThisPass = false;
+
     private void renderBonesConsumer(IPolyMeshBone bone, PoseStack ps, VertexConsumer buf,
                                      int light, int overlay, float r, float g, float b, float a,
                                      boolean translucentPass) {
@@ -288,7 +338,14 @@ public class PolyMeshModel {
             List<PolyMesh> meshes = meshMap.get(bone.getName());
             if (meshes != null) {
                 int actualLight = (bone.isIlluminated() || illuminatedBones.contains(bone.getName())) ? 15728880 : light;
-                for (PolyMesh mesh : meshes) mesh.compileConsumer(ps.last(), buf, actualLight, overlay, r, g, b, a);
+                for (PolyMesh mesh : meshes) {
+                    // 【AR 対応】AR で描けたらそれで終わり。描けなければ従来の通常描画
+                    if (arAllowedThisPass
+                            && mesh.renderAccelerated(ps.last(), buf, actualLight, overlay, r, g, b, a)) {
+                        continue;
+                    }
+                    mesh.compileConsumer(ps.last(), buf, actualLight, overlay, r, g, b, a);
+                }
             }
         }
         for (IPolyMeshBone child : bone.getChildren()) {

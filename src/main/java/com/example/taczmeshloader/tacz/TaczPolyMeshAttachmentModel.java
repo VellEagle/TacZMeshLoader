@@ -73,24 +73,45 @@ public class TaczPolyMeshAttachmentModel extends BedrockAttachmentModel {
     // visibility 復元
     // =========================================================================
 
-    private void restorePartVisibilityForPolyMesh() {
+    /**
+     * TacZ が非表示にしている scope_body / ocular_ring / ocular を、メッシュを描く間だけ表示にする。
+     *
+     * <p>【AR 対応で修正】以前は表示にしたまま戻さなかった。TacZ は接眼部（ocular）を普段は非表示にしておき、
+     * ステンシルを書く瞬間だけ表示にして描く。AR 使用時は TacZ のこの処理が描画の最後まで後回しになるため、
+     * その前に TacZ が「その他の部分」を描くとき、表示のまま残した接眼部が普通のパーツとして描かれ、
+     * レンズを黒く塞いでいた。今は、表示にしたパーツを返し、描き終えたら {@link #hidePartsAgain} で戻す。</p>
+     *
+     * @return このメソッドで表示に切り替えたパーツ（元は非表示だったもの）
+     */
+    private List<BedrockPart> restorePartVisibilityForPolyMesh() {
+        List<BedrockPart> changed = new ArrayList<>();
         Set<BedrockPart> divisionLeaves = new HashSet<>();
         if (divisionNodePaths != null) {
             for (List<BedrockPart> path : divisionNodePaths) {
                 if (path != null && !path.isEmpty()) divisionLeaves.add(path.get(path.size() - 1));
             }
         }
-        restorePathLeaf(scopeBodyPath, divisionLeaves);
-        restorePathLeaf(ocularRingPath, divisionLeaves);
+        restorePathLeaf(scopeBodyPath, divisionLeaves, changed);
+        restorePathLeaf(ocularRingPath, divisionLeaves, changed);
         if (ocularNodePaths != null) {
-            for (List<BedrockPart> path : ocularNodePaths) restorePathLeaf(path, divisionLeaves);
+            for (List<BedrockPart> path : ocularNodePaths) restorePathLeaf(path, divisionLeaves, changed);
+        }
+        return changed;
+    }
+
+    private static void restorePathLeaf(@Nullable List<BedrockPart> path, Set<BedrockPart> excluded,
+                                        List<BedrockPart> changed) {
+        if (path == null || path.isEmpty()) return;
+        BedrockPart leaf = path.get(path.size() - 1);
+        if (!excluded.contains(leaf) && !leaf.visible) {
+            leaf.visible = true;
+            changed.add(leaf);
         }
     }
 
-    private static void restorePathLeaf(@Nullable List<BedrockPart> path, Set<BedrockPart> excluded) {
-        if (path == null || path.isEmpty()) return;
-        BedrockPart leaf = path.get(path.size() - 1);
-        if (!excluded.contains(leaf)) leaf.visible = true;
+    /** {@link #restorePartVisibilityForPolyMesh} で表示にしたパーツを、元の非表示に戻す */
+    private static void hidePartsAgain(List<BedrockPart> changed) {
+        for (BedrockPart part : changed) part.visible = false;
     }
 
     /**
@@ -218,13 +239,25 @@ public class TaczPolyMeshAttachmentModel extends BedrockAttachmentModel {
         // AR が有効な場合はこのアタッチメントの描画全体を AR の介入対象から
         // 完全に外す（一時的に無効化してから、AR 未導入時と同じコードパスで
         // 描画する）。
+        // 【AR 対応】AR が使える場面では AR を止めずに描く（Forge 1.20.1 版からの移植）。
+        // 一人称のスコープ・サイトは、設定 arForScopes が true のときだけ AR で描く
+        // （false のときは、ステンシル処理をその場で行う従来の経路。銃本体は AR のまま）。
+        final boolean scopeArBlocked = transformType.firstPerson() && (isScope() || isSight())
+                && !com.example.taczmeshloader.config.TmlClientConfig.arForScopes();
+        if (AR_ENABLED && !isGuiLike && !scopeArBlocked
+                && com.example.taczmeshloader.config.TmlClientConfig.currentArMode() != com.example.taczmeshloader.config.TmlClientConfig.ArMode.OFF
+                && com.tacz.guns.compat.ar.ARCompat.shouldAccelerate()) {
+            renderAttachmentWithAccelerated(attachmentItem, currentGunItem, poseStack, transformType, renderType,
+                    light, overlay, alpha, bufferSource, hideOcularMeshes, hideOcularRingMeshes);
+            return;
+        }
         final boolean shouldRestoreAcceleration = com.tacz.guns.compat.ar.ARCompat.shouldAccelerate();
         if (shouldRestoreAcceleration) {
             com.tacz.guns.compat.ar.ARCompat.disableAcceleration();
         }
         try {
             super.render(attachmentItem, currentGunItem, poseStack, transformType, renderType, light, overlay, alpha, bufferSource);
-            restorePartVisibilityForPolyMesh();
+            final List<BedrockPart> shownParts = restorePartVisibilityForPolyMesh();
 
             if (!isGuiLike) {
                 mc2.gameRenderer.lightTexture().turnOnLightLayer();
@@ -241,6 +274,7 @@ public class TaczPolyMeshAttachmentModel extends BedrockAttachmentModel {
             } finally {
                 polyMeshModel.setOcularBonesHidden(false);
                 polyMeshModel.setOcularRingBonesHidden(false);
+                hidePartsAgain(shownParts);
             }
             boolean hasTrans = this.polyMeshModel.hasTranslucentMeshes();
 
@@ -266,6 +300,47 @@ public class TaczPolyMeshAttachmentModel extends BedrockAttachmentModel {
      *
      * cubes の消去は一切行わない（TaczPolyMeshGunModel と同じ方針）。
      */
+    // =========================================================================
+    // 【AR 対応】Accelerated Rendering 使用時の描画（Forge 1.20.1 版からの移植）
+    // =========================================================================
+
+    /** false にすると、元の動作（メッシュのアタッチメントは常に AR を止める）に戻る。 */
+    private static final boolean AR_ENABLED = true;
+
+    /**
+     * AR 使用時のアタッチメント描画。その場で GL を操作する処理（ステンシル設定・描画の確定・
+     * ライトマップ切り替え）は一切行わず、TacZ と AR の仕組みに任せる。
+     *
+     * <p>一人称でスコープを覗くとき、TacZ は -943 接眼部の外枠 → -942 スコープ本体（直前に接眼部の
+     * ステンシルを書き込み、「ステンシルが 0 の所だけ描く」設定にする）→ -941 その他 → -940 銃本体
+     * の順で描く。メッシュを -942 で描けば、従来の「ステンシルの穴を避けて描く」処理と同じ結果になる。</p>
+     */
+    private void renderAttachmentWithAccelerated(@Nullable ItemStack attachmentItem, ItemStack currentGunItem,
+                                                 PoseStack poseStack, ItemDisplayContext transformType,
+                                                 RenderType renderType, int light, int overlay, float alpha,
+                                                 MultiBufferSource bufferSource,
+                                                 boolean hideOcularMeshes, boolean hideOcularRingMeshes) {
+        super.render(attachmentItem, currentGunItem, poseStack, transformType, renderType, light, overlay, alpha, bufferSource);
+
+        final List<BedrockPart> shownParts = restorePartVisibilityForPolyMesh();
+        final boolean useScopeBodyLayer = transformType.firstPerson() && isScope();
+        polyMeshModel.setOcularBonesHidden(hideOcularMeshes);
+        polyMeshModel.setOcularRingBonesHidden(hideOcularRingMeshes);
+        if (useScopeBodyLayer) {
+            com.tacz.guns.compat.ar.ARCompat.setRenderLayer(-943 + 1);
+        }
+        try {
+            renderPolyMeshNormalAttachment(poseStack, bufferSource, cachedTexture, light, overlay, false);
+        } finally {
+            if (useScopeBodyLayer) {
+                com.tacz.guns.compat.ar.ARCompat.resetRenderLayer();
+            }
+            polyMeshModel.setOcularBonesHidden(false);
+            polyMeshModel.setOcularRingBonesHidden(false);
+            hidePartsAgain(shownParts);
+        }
+    }
+
     public void loadPolyMesh(ResourceLocation modelLocation) {
         try {
             if (this.polyMeshModel != null) {
