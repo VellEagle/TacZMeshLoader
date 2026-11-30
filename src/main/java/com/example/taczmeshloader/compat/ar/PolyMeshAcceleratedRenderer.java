@@ -88,12 +88,15 @@ public final class PolyMeshAcceleratedRenderer implements IAcceleratedRenderer<V
             return;
         }
 
+        com.example.taczmeshloader.render.RenderStats.arMeshBuilds[com.example.taczmeshloader.render.RenderStats.pass()]++;
         var meshCollector = CoreFeature.createMeshCollector(extension);
         var meshBuilder = extension.decorate(meshCollector);
 
         // ローカル座標のまま（アイデンティティ姿勢・light=0）でジオメトリを書き込む。
         // 実際のワールド変換は beginTransform()、実際のライト値は下の mesh.write() が担う。
-        polyMesh.compileConsumer(IDENTITY_POSE, meshBuilder, 0, overlay, 1.0f, 1.0f, 1.0f, 1.0f);
+        // 【黒いトゲ修正】高速版の compileConsumer ではなく、AR のメッシュ収集処理と
+        // 相性の良い 1 項目ずつ渡す方式で書き込む（詳細は PolyMesh#compileForAcceleratedMesh）
+        polyMesh.compileForAcceleratedMesh(meshBuilder, overlay);
 
         meshCollector.flush();
 
