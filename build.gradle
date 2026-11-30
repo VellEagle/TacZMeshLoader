@@ -18,6 +18,8 @@ loom {
 
 repositories {
     maven { url "https://maven.terraformersmc.com/" }
+    // Mod Menu の配布元（releases 側）
+    maven { url "https://maven.terraformersmc.com/releases/" }
     maven { url "https://maven.shedaniel.me/" }
     maven {
         name = "Modrinth"
@@ -59,6 +61,10 @@ dependencies {
     modImplementation "curse.maven:tacz-refabricated-1334246:9474235"
 
     modImplementation "curse.maven:accrelatedrendering-refabricated-1318010:7747166"
+
+    // 【Mod Menu 対応】Mod Menu 7.2.2（1.20.1 用）。コンパイル時の参照のみ。
+    // Mod Menu は必須ではなく、入っている環境でだけ TML の設定画面ボタンが出る。
+    modCompileOnly("com.terraformersmc:modmenu:7.2.2") { transitive = false }
 
     // Apache Commons (Pairクラス用)
     implementation 'org.apache.commons:commons-lang3:3.12.0'

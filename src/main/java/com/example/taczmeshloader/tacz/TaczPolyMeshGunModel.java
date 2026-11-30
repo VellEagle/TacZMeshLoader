@@ -27,6 +27,13 @@ import java.util.stream.Collectors;
 
 public class TaczPolyMeshGunModel extends com.tacz.guns.client.model.BedrockGunModel {
 
+    /**
+     * 【AR 対応】true にすると、メッシュ銃を Accelerated Rendering（AR）に載せる
+     * （スコープ付きも含む。インベントリ画面などの GUI 表示中は除く）。
+     * false で元の動作（メッシュ銃は常に AR を止める）に戻る。
+     */
+    private static final boolean AR_TEST_ENABLED = true;
+
     private PolyMeshModel polyMeshModel;
     private ResourceLocation cachedTexture = null;
     private List<IPolyMeshBone> cachedRootChildren = null;
@@ -136,6 +143,19 @@ public class TaczPolyMeshGunModel extends com.tacz.guns.client.model.BedrockGunM
         // 呼び分ける必要はない。無条件に呼んでも安全な上、shouldAccelerate()
         // 自体の判定コスト（config参照を含む可能性がある）を毎フレーム
         // 支払わずに済む。
+        // 【AR 対応】AR が使える場面では AR を止めずに描く（Forge 1.20.1 版からの移植）。
+        // TacZ 本体は AR 使用時、描画が後回しになることを前提に、スコープのステンシル処理を
+        // 「レイヤー」（-943〜-940）と「レイヤーの直前・直後の処理」で後からまとめて行う。
+        // AR 使用中は、メッシュを TacZ のキューブと同じレイヤーに入れて、ステンシル処理を TacZ に合わせる
+        // （renderWithAccelerated / renderAccelerated を参照）。
+        // AR_TEST_ENABLED を false にすると、元の動作（メッシュ銃は常に AR を止める）に戻る。
+        if (AR_TEST_ENABLED && !isGuiLike && alpha >= 1.0F
+                && com.example.taczmeshloader.config.TmlClientConfig.currentArMode() != com.example.taczmeshloader.config.TmlClientConfig.ArMode.OFF
+                && com.tacz.guns.compat.ar.ARCompat.shouldAccelerate()) {
+            renderWithAccelerated(poseStack, stack, transformType, renderType, light, overlay,
+                    red, green, blue, alpha, bufferSource);
+            return;
+        }
         com.tacz.guns.compat.ar.ARCompat.disableAcceleration();
         try {
             poseStack.pushPose();
@@ -295,6 +315,108 @@ public class TaczPolyMeshGunModel extends com.tacz.guns.client.model.BedrockGunM
         if (polyMeshModel.hasTranslucentMeshes()) {
             polyMeshModel.renderTranslucentOnly(poseStack, bufferSource, tex, light, overlay, useVBO);
             com.example.taczmeshloader.render.MeshyBuffers.flushTranslucent(bufferSource, tex);
+        }
+    }
+
+    // =========================================================================
+    // 【AR 対応】Accelerated Rendering 使用時の描画（Forge 1.20.1 版からの移植）
+    // =========================================================================
+
+    /** renderWithAccelerated の実行中だけ true（renderAccelerated でメッシュを描くかの判定に使う） */
+    private boolean arRenderActive = false;
+    /** 今回の描画でメッシュを描き終えたか（二重描画・描き漏れ防止） */
+    private boolean arMeshesDrawn = false;
+    private ResourceLocation arTexture = null;
+    private int arLight = 0;
+    private int arOverlay = 0;
+
+    /**
+     * AR 使用時の描画。ステンシル操作・描画の確定・ライトマップの切り替えなど
+     * 「その場で GL を操作する処理」は一切行わず、すべて TacZ と AR の仕組みに任せる。
+     * TacZ の render は AR 使用時に {@link #renderAccelerated} を呼ぶので、TML はそれを上書きし、
+     * TacZ がキューブを描き終えた直後に、同じレイヤーでメッシュを描く。
+     */
+    private void renderWithAccelerated(PoseStack poseStack, ItemStack stack, ItemDisplayContext transformType,
+                                       RenderType renderType, int light, int overlay,
+                                       float red, float green, float blue, float alpha,
+                                       MultiBufferSource bufferSource) {
+        arMeshesDrawn = false;
+        arTexture = cachedTexture;
+        arLight = light;
+        arOverlay = overlay;
+        arRenderActive = true;
+        try {
+            super.render(poseStack, stack, transformType, renderType, light, overlay, red, green, blue, alpha, bufferSource);
+        } finally {
+            arRenderActive = false;
+        }
+        if (!arMeshesDrawn) {
+            // 念のため: TacZ が AR 用の経路を通らなかった場合は、今のレイヤーのまま描く
+            drawMeshesForAccelerated(poseStack, bufferSource);
+        }
+    }
+
+    /**
+     * TacZ 本体の AR 用描画（BedrockGunModel#renderAccelerated）を上書き。
+     *
+     * <p>【スコープのレンズに銃が映り込む修正】TacZ は「レンズ部分には銃本体を描かない」ステンシル処理を、
+     * レイヤー -940 の直前・直後の処理として登録する。しかし AR はこの処理を「そのレイヤーで実際に
+     * 何かを描いたとき」にしか受け取らないため、キューブが 1 つも無い（全部メッシュの）銃では
+     * TacZ の処理が一度も登録されない。そこで TacZ と同じ処理を TML 自身も登録する。</p>
+     */
+    @Override
+    public void renderAccelerated(PoseStack matrixStack, ItemStack gunItem, ItemDisplayContext transformType,
+                                  RenderType renderType, int light, int overlay, MultiBufferSource bufferSource) {
+        super.renderAccelerated(matrixStack, gunItem, transformType, renderType, light, overlay, bufferSource);
+        if (!arRenderActive || arMeshesDrawn) return;
+
+        final boolean useScopeStencil = currentScopeUsesStencil();
+        com.tacz.guns.compat.ar.ARCompat.setRenderLayer(-943 + 3);
+        com.tacz.guns.compat.ar.ARCompat.setRenderBeforeFunction(() -> {
+            if (useScopeStencil) {
+                com.tacz.guns.util.RenderHelper.enableItemEntityStencilTest();
+                com.mojang.blaze3d.systems.RenderSystem.stencilFunc(org.lwjgl.opengl.GL11.GL_GREATER, 127, 0xFF);
+            }
+            com.mojang.blaze3d.systems.RenderSystem.stencilOp(
+                    org.lwjgl.opengl.GL11.GL_KEEP, org.lwjgl.opengl.GL11.GL_KEEP, org.lwjgl.opengl.GL11.GL_KEEP);
+        });
+        com.tacz.guns.compat.ar.ARCompat.setRenderAfterFunction(() -> {
+            com.tacz.guns.util.RenderHelper.disableItemEntityStencilTest();
+            com.mojang.blaze3d.systems.RenderSystem.clearStencil(0);
+            com.mojang.blaze3d.systems.RenderSystem.clear(org.lwjgl.opengl.GL11.GL_STENCIL_BUFFER_BIT, Minecraft.ON_OSX);
+        });
+        try {
+            drawMeshesForAccelerated(matrixStack, bufferSource);
+        } finally {
+            com.tacz.guns.compat.ar.ARCompat.resetRenderAfterFunction();
+            com.tacz.guns.compat.ar.ARCompat.resetRenderBeforeFunction();
+            com.tacz.guns.compat.ar.ARCompat.resetRenderLayer();
+        }
+    }
+
+    /**
+     * 今付いているスコープが、銃本体にステンシル処理を必要とするか（TacZ の renderAccelerated と同じ判定）。
+     * TacZ の render の中で呼ぶこと（付いているアタッチメントの情報は render の中で更新されるため）。
+     */
+    private boolean currentScopeUsesStencil() {
+        ItemStack scopeItem = getCurrentAttachmentItem().get(com.tacz.guns.api.item.attachment.AttachmentType.SCOPE);
+        if (scopePosPath == null || scopeItem == null || scopeItem.isEmpty()) return false;
+        com.tacz.guns.api.item.IAttachment iAttachment = com.tacz.guns.api.item.IAttachment.getIAttachmentOrNull(scopeItem);
+        if (iAttachment == null) return false;
+        return TimelessAPI.getClientAttachmentIndex(iAttachment.getAttachmentId(scopeItem))
+                .map(com.tacz.guns.client.resource.index.ClientAttachmentIndex::isScope)
+                .orElse(false);
+    }
+
+    /** メッシュを描く（VBO は使わず通常描画 → PolyMesh#renderAccelerated で AR に載る）。 */
+    private void drawMeshesForAccelerated(PoseStack poseStack, MultiBufferSource bufferSource) {
+        arMeshesDrawn = true;
+        if (arTexture == null) return;
+        // Fabric 版の元の設計と同じく、シェーダーの影の描画ではメッシュを描かない（影はキューブ部分で十分）
+        if (com.tacz.guns.compat.iris.IrisCompat.isRenderShadow()) return;
+        polyMeshModel.renderCutoutOnly(poseStack, bufferSource, arTexture, arLight, arOverlay, false);
+        if (polyMeshModel.hasTranslucentMeshes()) {
+            polyMeshModel.renderTranslucentOnly(poseStack, bufferSource, arTexture, arLight, arOverlay, false);
         }
     }
 

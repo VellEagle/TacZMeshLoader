@@ -1,0 +1,16 @@
+{
+  "taczmeshloader.config.title": "TacZ Mesh Loader 設定",
+  "taczmeshloader.config.armode.mesh": "メッシュ（最速）",
+  "taczmeshloader.config.armode.off": "オフ",
+  "taczmeshloader.config.arMode": "Accelerated Rendering",
+  "taczmeshloader.config.arMode.tooltip": "Accelerated Rendering導入時のメッシュ銃の描き方（シェーダーなし）。\nメッシュ = 形をARに保存して描く（最も軽い）。\nオフ = メッシュ銃ではARを使わない（以前の方式）。",
+  "taczmeshloader.config.arModeWithShaders": "Accelerated Rendering（シェーダー）",
+  "taczmeshloader.config.arModeWithShaders.tooltip": "上と同じ設定の、シェーダーパック使用時用。\n「メッシュの影」がオフなら、メッシュで問題ありません。",
+  "taczmeshloader.config.arForScopes": "スコープもARで描く（実験的）",
+  "taczmeshloader.config.arForScopes.tooltip": "一人称のスコープ・サイトもARで描きます。\nオフ = 以前のステンシル方式（推奨）。銃本体はオフでもARで描きます。",
+  "taczmeshloader.config.renderMeshShadows": "メッシュの影（シェーダー）",
+  "taczmeshloader.config.renderMeshShadows.tooltip": "シェーダーパック使用時に、メッシュ部分の影を描くかどうか。\nオンにすると黒いトゲや重さの原因になることがあります。",
+  "taczmeshloader.config.debugStats": "計測ログ",
+  "taczmeshloader.config.debugStats.tooltip": "メッシュ銃の描画統計を5秒ごとにlatest.logへ書き出します。",
+  "taczmeshloader.config.reset": "初期値に戻す"
+}
