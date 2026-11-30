@@ -1,10 +1,12 @@
 {
   "schemaVersion": 1,
   "id": "taczmeshloader",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "name": "TacZ Mesh Loader",
   "description": "This mod allows TacZ Refabricated to load mesh geometry created with the Meshy plugin.",
-  "authors": ["VellEagle"],
+  "authors": [
+    "VellEagle"
+  ],
   "contact": {
     "homepage": "https://www.curseforge.com/minecraft/mc-mods/tacz-mesh-loader"
   },
@@ -14,6 +16,9 @@
   "entrypoints": {
     "client": [
       "com.example.taczmeshloader.TacZMeshLoaderMod"
+    ],
+    "modmenu": [
+      "com.example.taczmeshloader.compat.modmenu.TmlModMenuIntegration"
     ]
   },
   "mixins": [
@@ -26,6 +31,7 @@
     "tacz": ">=1.0.0-"
   },
   "suggests": {
-    "lrtactical": "*"
+    "lrtactical": "*",
+    "modmenu": "*"
   }
 }

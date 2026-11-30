@@ -1,0 +1,16 @@
+{
+  "taczmeshloader.config.title": "TacZ Mesh Loader Settings",
+  "taczmeshloader.config.armode.mesh": "Mesh (fastest)",
+  "taczmeshloader.config.armode.off": "Off",
+  "taczmeshloader.config.arMode": "Accelerated Rendering",
+  "taczmeshloader.config.arMode.tooltip": "How mesh guns are drawn when Accelerated Rendering is installed (no shader pack).\nMesh = cache the mesh in AR (fastest).\nOff = do not use AR for mesh guns (old behavior).",
+  "taczmeshloader.config.arModeWithShaders": "Accelerated Rendering (Shaders)",
+  "taczmeshloader.config.arModeWithShaders.tooltip": "Same as above, but used while a shader pack is active.\nMesh is safe as long as Mesh Shadows is OFF.",
+  "taczmeshloader.config.arForScopes": "AR for Scopes (Experimental)",
+  "taczmeshloader.config.arForScopes.tooltip": "Also use AR for scopes and sights in first person.\nOFF = old stencil path (recommended). The gun itself still uses AR.",
+  "taczmeshloader.config.renderMeshShadows": "Mesh Shadows (Shaders)",
+  "taczmeshloader.config.renderMeshShadows.tooltip": "Whether mesh parts cast shadows while a shader pack is active.\nON can cause black spikes and lower FPS.",
+  "taczmeshloader.config.debugStats": "Debug Statistics Log",
+  "taczmeshloader.config.debugStats.tooltip": "Write rendering statistics of mesh guns to latest.log every 5 seconds.",
+  "taczmeshloader.config.reset": "Reset to Defaults"
+}

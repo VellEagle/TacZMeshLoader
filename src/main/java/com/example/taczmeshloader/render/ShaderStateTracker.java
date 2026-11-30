@@ -42,6 +42,8 @@ public final class ShaderStateTracker {
         // TacZ の内部仕様の変更に左右されないよう、Fabric API 標準の
         // WorldRenderEvents.START（毎フレーム、ワールド描画の直前に呼ばれる）に置き換えた。
         WorldRenderEvents.START.register(context -> {
+            // 【計測用】描画の統計（設定の debugStats が true のときだけ動く）
+            com.example.taczmeshloader.render.RenderStats.onFrame();
             if (!IRIS_LOADED) return;
             if (registeredModels.isEmpty()) return;
 

@@ -9,6 +9,7 @@ import com.mojang.blaze3d.vertex.*;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 
 import java.util.LinkedHashMap;
@@ -95,6 +96,48 @@ public class PolyMesh {
         this.bakedNX = new float[totalVerts]; this.bakedNY = new float[totalVerts]; this.bakedNZ = new float[totalVerts];
         this.bakedU  = new float[totalVerts]; this.bakedV  = new float[totalVerts];
 
+        // 【面の向きの自動判定】頂点の並び順から計算した面の向き（外積）が、外向きか内向きかは、
+        // モデル（書き出し方）によって逆になることがある。TML は「外積は内向き」という前提で
+        // 描いている（描画時に反転して外向きにする）ため、外積が外向きのモデル（LR のモデルなど）では
+        // 明るい面と暗い面が逆になっていた。そこで、メッシュの中心から見て各面が外を向いているかを
+        // 多数決で判定し、外積が外向きのメッシュは向きを反転して前提にそろえる。
+        boolean flipFlat = false;
+        if (FORCE_FLAT_SHADING) {
+            double cx = 0, cy = 0, cz = 0;
+            int cnt = 0;
+            for (int[][] poly : polys) {
+                if (poly.length < 3) continue;
+                for (int[] vi : poly) {
+                    float[] pp = positions[vi[0]];
+                    cx += pp[0]; cy += pp[1]; cz += pp[2]; cnt++;
+                }
+            }
+            if (cnt > 0) {
+                cx /= cnt; cy /= cnt; cz /= cnt;
+                int outward = 0, inward = 0;
+                for (int[][] poly : polys) {
+                    if (poly.length < 3) continue;
+                    float[] a = positions[poly[0][0]], b = positions[poly[1][0]], c = positions[poly[2][0]];
+                    float ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+                    float vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+                    double nx = INVERT_FLAT_NORMAL ? vy*uz-vz*uy : uy*vz-uz*vy;
+                    double ny = INVERT_FLAT_NORMAL ? vz*ux-vx*uz : uz*vx-ux*vz;
+                    double nz = INVERT_FLAT_NORMAL ? vx*uy-vy*ux : ux*vy-uy*vx;
+                    double fx = 0, fy = 0, fz = 0;
+                    for (int[] vi : poly) {
+                        float[] pp = positions[vi[0]];
+                        fx += pp[0]; fy += pp[1]; fz += pp[2];
+                    }
+                    fx /= poly.length; fy /= poly.length; fz /= poly.length;
+                    double d = nx * (fx - cx) + ny * (fy - cy) + nz * (fz - cz);
+                    if (d > 0) outward++;
+                    else if (d < 0) inward++;
+                }
+                // はっきり外向きが多いときだけ反転する（形が複雑で判定があいまいなメッシュは、従来通りにする）
+                flipFlat = outward > inward * 1.5;
+            }
+        }
+
         int vIdx = 0;
         for (int[][] poly : polys) {
             if (poly.length < 3) continue;
@@ -108,6 +151,7 @@ public class PolyMesh {
                 faceNz = INVERT_FLAT_NORMAL ? vx*uy-vy*ux : ux*vy-uy*vx;
                 float len = (float)Math.sqrt(faceNx*faceNx + faceNy*faceNy + faceNz*faceNz);
                 if (len > 1e-6f) { faceNx/=len; faceNy/=len; faceNz/=len; }
+                if (flipFlat) { faceNx = -faceNx; faceNy = -faceNy; faceNz = -faceNz; }
             }
             int drawCount = (poly.length == 3) ? 4 : poly.length;
             for (int i = 0; i < drawCount; i++) {
@@ -150,7 +194,7 @@ public class PolyMesh {
                     .setUv(bakedU[i], bakedV[i])
                     .setOverlay(OverlayTexture.NO_OVERLAY)
                     .setLight(packedLight)
-                    .setNormal(bakedNX[i], bakedNY[i], bakedNZ[i]);
+                    .setNormal(-bakedNX[i], -bakedNY[i], -bakedNZ[i]); // 通常描画と同じく反転して外向きにする
         }
 
         vertexBuffer.bind();
@@ -163,6 +207,7 @@ public class PolyMesh {
     public void drawVBO(Matrix4f posePose, int packedLight) {
         VertexBuffer vbo = vboCache.get(packedLight);
         if (vbo == null) return;
+        com.example.taczmeshloader.render.RenderStats.vboDraws[com.example.taczmeshloader.render.RenderStats.pass()]++;
 
         scratchModelView.set(RenderSystem.getModelViewMatrix()).mul(posePose);
 
@@ -178,31 +223,85 @@ public class PolyMesh {
         for (VertexBuffer vbo : vboCache.values()) {
             if (vbo != null) vbo.close();
         }
-        vboCache.clear();
+        vboCache.clear();        com.example.taczmeshloader.compat.ar.ARCompat.invalidate(arHandle);
     }
 
     public void close() {
         for (VertexBuffer vbo : vboCache.values()) {
             if (vbo != null) { vbo.close(); }
         }
-        vboCache.clear();
+        vboCache.clear();        com.example.taczmeshloader.compat.ar.ARCompat.invalidate(arHandle);
+        arHandle = null;
     }
 
     // =========================================================================
     // フォールバック: VertexConsumer パス
     // =========================================================================
 
+    // =========================================================================
+    // 【AR 対応】Accelerated Rendering 経由の描画（Forge 1.20.1 版からの移植）
+    // =========================================================================
+
+    /** AR 用の描画ハンドル（AR が入っていて、実際に使われたときに初めて作る） */
+    private Object arHandle = null;
+
+    /**
+     * 描画先が AR に加速されたバッファなら、このメッシュを AR 経由で描く。
+     * AR はメッシュの形を GPU 側に保存しておき、毎フレームは位置・明るさだけを渡すため、
+     * 通常描画の流れのまま VBO に近い軽さになる。
+     *
+     * @return AR で描けたら true。false のときは呼び出し側が通常描画（compileConsumer）で描く
+     */
+    public boolean renderAccelerated(PoseStack.Pose pose, VertexConsumer consumer,
+                                     int lightmap, int overlay,
+                                     float red, float green, float blue, float alpha) {
+        if (vertexCount == 0) return false;
+        // TacZ が AR を一時停止している間（スコープのステンシル処理など）は使わない
+        if (!com.tacz.guns.compat.ar.ARCompat.shouldAccelerate()) return false;
+        if (!com.example.taczmeshloader.compat.ar.ARCompat.isAccelerated(consumer)) return false;
+        if (arHandle == null) {
+            arHandle = com.example.taczmeshloader.compat.ar.ARCompat.createRenderer(this);
+            if (arHandle == null) return false;
+        }
+        final int color = ((int) (alpha * 255.0f) << 24) | ((int) (red * 255.0f) << 16)
+                | ((int) (green * 255.0f) << 8) | (int) (blue * 255.0f);
+        boolean drawn = com.example.taczmeshloader.compat.ar.ARCompat.render(
+                arHandle, consumer, pose.pose(), pose.normal(), lightmap, overlay, color);
+        if (drawn) com.example.taczmeshloader.render.RenderStats.arMeshDraws[com.example.taczmeshloader.render.RenderStats.pass()]++;
+        return drawn;
+    }
+
+    /**
+     * 【AR 用】AR に保存してもらうメッシュの形を書き込む（ローカル座標のまま・1 回だけ呼ばれる）。
+     *
+     * <p>ここだけは高速版（1 回の呼び出しで全データを渡す方式）を使わず、1 項目ずつ渡す
+     * 昔ながらの方式で書く。AR のメッシュ収集処理は、高速版の方式で書かれると最後の
+     * 「まとめ」処理で空の頂点が 1 つ余分に追加されてしまい、頂点の数がずれるため。</p>
+     */
+    public void compileForAcceleratedMesh(VertexConsumer consumer, int overlay) {
+        for (int i = 0; i < vertexCount; i++) {
+            consumer.addVertex(bakedX[i], bakedY[i], bakedZ[i])
+                    .setColor(1.0f, 1.0f, 1.0f, 1.0f)
+                    .setUv(bakedU[i], bakedV[i])
+                    .setOverlay(overlay)
+                    .setLight(0)
+                    .setNormal(-bakedNX[i], -bakedNY[i], -bakedNZ[i]);
+        }
+    }
+
     public void compileConsumer(PoseStack.Pose pose, VertexConsumer consumer,
                                 int lightmap, int overlay,
                                 float red, float green, float blue, float alpha) {
         if (vertexCount == 0) return;
+        // 【高速化】行列を 1 回だけ取り出し、頂点ごとの new（メモリ確保）と
+        // 細かいメソッド呼び出しの連鎖を無くした高速版（結果は従来と同じ）。
+        loadMatrices(pose);
+        final float[] p = packed();
+        com.example.taczmeshloader.render.RenderStats.cpuVertices[com.example.taczmeshloader.render.RenderStats.pass()] += vertexCount;
+        final int color = ((int) (alpha * 255.0f) << 24) | ((int) (red * 255.0f) << 16)
+                | ((int) (green * 255.0f) << 8) | (int) (blue * 255.0f);
         for (int i = 0; i < vertexCount; i++) {
-            consumer.addVertex(pose, bakedX[i], bakedY[i], bakedZ[i])
-                    .setColor(red, green, blue, alpha)
-                    .setUv(bakedU[i], bakedV[i])
-                    .setOverlay(overlay)
-                    .setLight(lightmap)
-                    .setNormal(pose, -bakedNX[i], -bakedNY[i], -bakedNZ[i]);
+            emitFast(consumer, p, i, lightmap, overlay, color);
         }
     }
 
@@ -219,26 +318,83 @@ public class PolyMesh {
                                            int lightmap, int overlay,
                                            float red, float green, float blue, float alpha) {
         if (vertexCount == 0) return;
+        loadMatrices(pose);
+        final float[] p = packed();
+        com.example.taczmeshloader.render.RenderStats.cpuVertices[com.example.taczmeshloader.render.RenderStats.pass()] += vertexCount;
+        final int color = ((int) (alpha * 255.0f) << 24) | ((int) (red * 255.0f) << 16)
+                | ((int) (green * 255.0f) << 8) | (int) (blue * 255.0f);
         for (int q = 0; q + 3 < vertexCount; q += 4) {
-            for (int k = 0; k < 4; k++) {
-                int i = q + k;
-                consumer.addVertex(pose, bakedX[i], bakedY[i], bakedZ[i])
-                        .setColor(red, green, blue, alpha)
-                        .setUv(bakedU[i], bakedV[i])
-                        .setOverlay(overlay)
-                        .setLight(lightmap)
-                        .setNormal(pose, -bakedNX[i], -bakedNY[i], -bakedNZ[i]);
-            }
-            for (int k = 3; k >= 0; k--) {
-                int i = q + k;
-                consumer.addVertex(pose, bakedX[i], bakedY[i], bakedZ[i])
-                        .setColor(red, green, blue, alpha)
-                        .setUv(bakedU[i], bakedV[i])
-                        .setOverlay(overlay)
-                        .setLight(lightmap)
-                        .setNormal(pose, -bakedNX[i], -bakedNY[i], -bakedNZ[i]);
-            }
+            for (int k = 0; k < 4; k++) emitFast(consumer, p, q + k, lightmap, overlay, color);
+            for (int k = 3; k >= 0; k--) emitFast(consumer, p, q + k, lightmap, overlay, color);
         }
+    }
+
+    // =========================================================================
+    // 【高速化】通常描画（VertexConsumer）パス用の補助処理
+    // =========================================================================
+
+    /** 頂点 1 つ分の数値の数: 位置 3 + UV 2 + 法線 3 */
+    private static final int STRIDE = 8;
+
+    /**
+     * 位置・UV・法線を 1 本の配列に並べ直したもの（メモリ上で連続するので読み出しが速い）。
+     * 法線は通常描画で使う向き（反転済み）で入れてある。初回の描画時に 1 回だけ作る。
+     */
+    private float[] packed = null;
+
+    private float[] packed() {
+        float[] p = packed;
+        if (p == null) {
+            p = new float[vertexCount * STRIDE];
+            for (int i = 0, o = 0; i < vertexCount; i++, o += STRIDE) {
+                p[o]     = bakedX[i];   p[o + 1] = bakedY[i];   p[o + 2] = bakedZ[i];
+                p[o + 3] = bakedU[i];   p[o + 4] = bakedV[i];
+                p[o + 5] = -bakedNX[i]; p[o + 6] = -bakedNY[i]; p[o + 7] = -bakedNZ[i];
+            }
+            packed = p;
+        }
+        return p;
+    }
+
+    /** 現在の描画位置の行列（位置用 12 個 + 法線用 9 個）。描画スレッド専用なので使い回す。 */
+    private final float[] mat = new float[21];
+
+    private void loadMatrices(PoseStack.Pose pose) {
+        final Matrix4f m = pose.pose();
+        final Matrix3f n = pose.normal();
+        final float[] t = mat;
+        t[0]  = m.m00(); t[1]  = m.m01(); t[2]  = m.m02();
+        t[3]  = m.m10(); t[4]  = m.m11(); t[5]  = m.m12();
+        t[6]  = m.m20(); t[7]  = m.m21(); t[8]  = m.m22();
+        t[9]  = m.m30(); t[10] = m.m31(); t[11] = m.m32();
+        t[12] = n.m00(); t[13] = n.m01(); t[14] = n.m02();
+        t[15] = n.m10(); t[16] = n.m11(); t[17] = n.m12();
+        t[18] = n.m20(); t[19] = n.m21(); t[20] = n.m22();
+    }
+
+    /**
+     * 頂点 1 つを書き込む。位置と法線の変換を自前で計算し、全データを 1 回の呼び出しで渡す。
+     * （バニラの BufferBuilder はこの呼び出し方に専用の高速処理を持っている。
+     *  Iris/Oculus 使用中も通常の描画と同じく、シェーダー用の追加データが自動で付け足される）
+     */
+    private void emitFast(VertexConsumer c, float[] p, int i, int light, int overlay, int color) {
+        final float[] t = mat;
+        final int o = i * STRIDE;
+        final float x = p[o], y = p[o + 1], z = p[o + 2];
+        final float nx = p[o + 5], ny = p[o + 6], nz = p[o + 7];
+        float tnx = t[12] * nx + t[15] * ny + t[18] * nz;
+        float tny = t[13] * nx + t[16] * ny + t[19] * nz;
+        float tnz = t[14] * nx + t[17] * ny + t[20] * nz;
+        // 1.21.1 のバニラ（setNormal）と同じく、拡大縮小で長さが変わった法線は長さ 1 に戻す
+        float len2 = tnx * tnx + tny * tny + tnz * tnz;
+        if (len2 > 1.0e-12f && Math.abs(len2 - 1.0f) > 1.0e-5f) {
+            float inv = (float) (1.0 / Math.sqrt(len2));
+            tnx *= inv; tny *= inv; tnz *= inv;
+        }
+        c.addVertex(t[0] * x + t[3] * y + t[6] * z + t[9],
+                    t[1] * x + t[4] * y + t[7] * z + t[10],
+                    t[2] * x + t[5] * y + t[8] * z + t[11],
+                    color, p[o + 3], p[o + 4], overlay, light, tnx, tny, tnz);
     }
 
     public void compile(PoseStack.Pose pose, VertexConsumer consumer,

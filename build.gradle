@@ -23,6 +23,8 @@ repositories {
         content { includeGroup "curse.maven" }
     }
     maven { url "https://api.modrinth.com/maven" }
+    // Mod Menu の配布元
+    maven { url "https://maven.terraformersmc.com/releases/" }
     maven {
         name = "Jared's maven"
         url = "https://maven.blamejared.com/"
@@ -53,6 +55,17 @@ dependencies {
     // 【LR Tactical 対応】[UNOFFICIAL] LRTactical Fabric 0.4.1（Modrinth: lrtactical-fabric / バージョンID cTxYuDdW）
     // コンパイル時の参照のみ。LR は必須ではなく、入っていない環境では LR 用の処理は何もしない。
     modCompileOnly "maven.modrinth:lrtactical-fabric:cTxYuDdW"
+
+    // 【AR 対応】Accelerated Rendering reFabricated 1.0.8（Modrinth: accrelatedrendering-refabricated）
+    // コンパイル時の参照のみ。AR は必須ではなく、入っていない環境では AR 用の処理は何もしない。
+    // 1.0.9 以降は新しい Loom（1.16）で作られていて、このプロジェクトの Loom（1.11）では読み込めないため、
+    // Loom 1.11 で作られた最後の版の 1.0.8 を参照する（TML が使う部品は最新の 1.0.14 まで同じ形なので、
+    // プレイ時に新しい AR が入っていても動く）。
+    modCompileOnly "maven.modrinth:accrelatedrendering-refabricated:1.0.8-1.21.1-alpha-fabric.3"
+
+    // 【Mod Menu 対応】Mod Menu 11.0.3（1.21.1 用）。コンパイル時の参照のみ。
+    // Mod Menu は必須ではなく、入っている環境でだけ TML の設定画面ボタンが出る。
+    modCompileOnly("com.terraformersmc:modmenu:11.0.3") { transitive = false }
 
     // TACZ Refabricated (Fabric port)
     // ローカルの依存: gradle.properties や libs ディレクトリで管理推奨
